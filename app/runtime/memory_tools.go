@@ -12,6 +12,7 @@ import (
 
 	"github.com/amuxos/amux/internal/adapter"
 	"github.com/amuxos/amux/internal/config"
+	"github.com/amuxos/amux/internal/feishumsg"
 	"github.com/amuxos/amux/internal/isolation"
 	"github.com/amuxos/amux/internal/memoryprotocol"
 	"github.com/amuxos/amux/internal/principal"
@@ -77,7 +78,11 @@ func (s *server) prepareAmuxTools(ctx context.Context, snap session.Snapshot, ar
 	}
 	env = memoryprotocol.SetEnv(env, "PATH", path)
 	if !cli {
-		args = stripAmuxMCPArgs(snap.AgentType, args)
+		// Claude accepts multiple --mcp-config entries and merges server names
+		// in order. Preserve a task's explicit third-party servers.
+		if launchEnvValue(env, feishumsg.SendOnlyEnv) != "1" || mcpSurface != adapter.MCPArgSurfaceClaudeConfig {
+			args = stripAmuxMCPArgs(snap.AgentType, args)
+		}
 		switch mcpSurface {
 		case adapter.MCPArgSurfaceClaudeConfig:
 			args = append(args, "--mcp-config", configPath)
@@ -96,7 +101,7 @@ func (s *server) prepareAmuxTools(ctx context.Context, snap session.Snapshot, ar
 	return args, env, nil
 }
 
-var memoryToolEnvKeys = []string{"AMUX_HOME", "AMUX_HUB_ADDR", "AMUX_HUB_TOKEN", "AMUX_SESSION_ID", "AMUX_ACTOR_TOKEN", "AMUX_ACTOR_TOKEN_FILE", memoryprotocol.BindingEnv}
+var memoryToolEnvKeys = []string{"AMUX_HOME", "AMUX_HUB_ADDR", "AMUX_HUB_TOKEN", "AMUX_SESSION_ID", "AMUX_ACTOR_TOKEN", "AMUX_ACTOR_TOKEN_FILE", memoryprotocol.BindingEnv, feishumsg.SendOnlyEnv}
 
 func memoryToolEnvironment(env []string, home string, hub config.HubConfig) []string {
 	env = memoryprotocol.SetEnv(env, "AMUX_HOME", home)

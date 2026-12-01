@@ -987,7 +987,7 @@ func amuxTools() []mcp.Tool {
 		{Name: "amux.session_prune", Description: "破坏性操作：永久删除已归档 Session；隔离集群仅 enrollment operator 可用，非隔离集群允许 delegated agent；Task 历史使用 task_prune。", InputSchema: sessionPruneSchema},
 	}
 	tools = append(tools, coordinationTools()...)
-	tools = append(tools, feishuMessageTool())
+	tools = append(tools, feishuMessageTool(false))
 	tools = append(tools, memoryTools()...)
 	tools = append(tools, turnResultTools()...)
 	return tools

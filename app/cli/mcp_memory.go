@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/amuxos/amux/internal/clientop"
+	"github.com/amuxos/amux/internal/feishumsg"
 	"github.com/amuxos/amux/internal/mcp"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 )
@@ -59,6 +61,9 @@ func memoryTools() []mcp.Tool {
 // Keep the complete static registry for documentation. Runtime discovery omits
 // unavailable tools, while each handler still validates policy before dialing.
 func runtimeAMUXTools(ctx context.Context) []mcp.Tool {
+	if os.Getenv(feishumsg.SendOnlyEnv) == "1" {
+		return []mcp.Tool{feishuMessageTool(true)}
+	}
 	tools := amuxTools()
 	if memoryAvailable(ctx) {
 		return tools

@@ -3,11 +3,13 @@ package hub
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/amuxos/amux/internal/feishumsg"
 	"github.com/amuxos/amux/internal/principal"
+	"github.com/amuxos/amux/internal/schedule"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -15,13 +17,16 @@ import (
 )
 
 type fakeFeishuMessageSender struct {
+	botID                string
 	bound                bool
 	lookupErr, errorSend error
 	sends                int
+	scheduledSends       int
 	message              feishumsg.Message
 }
 
-func (f *fakeFeishuMessageSender) ProfileName() string { return "bound-bot" }
+func (f *fakeFeishuMessageSender) ProfileName() string       { return "bound-bot" }
+func (f *fakeFeishuMessageSender) AgentMessageBotID() string { return f.botID }
 func (f *fakeFeishuMessageSender) HasAgentMessageBinding(string, string) (bool, error) {
 	return f.bound, f.lookupErr
 }
@@ -32,6 +37,70 @@ func (f *fakeFeishuMessageSender) SendAgentMessage(_ context.Context, target, na
 		return feishumsg.Result{}, errors.New("wrong session")
 	}
 	return feishumsg.Result{MessageID: "om-sent", ChatID: "oc-a"}, f.errorSend
+}
+
+func (f *fakeFeishuMessageSender) SendScheduledAgentMessage(ctx context.Context, target, name string, msg feishumsg.Message) (feishumsg.Result, error) {
+	f.scheduledSends++
+	return f.SendAgentMessage(ctx, target, name, msg)
+}
+
+func TestScheduledFeishuMessageUsesOriginBot(t *testing.T) {
+	store, err := schedule.OpenStore(filepath.Join(t.TempDir(), "schedule.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	principals := agentTokenTestStore(t)
+	p := scheduleHuman(t, principals, "feishu:origin-app", "ou-creator")
+	row, err := store.Create(schedule.Task{ScheduleType: schedule.ScheduleTypeSubtask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BindCreator(row.ID, schedule.Creator{
+		PrincipalID: p.ID, BotID: "feishu:origin-app", OpenID: "ou-creator",
+		Source: "turn:original", OriginChatID: "oc-origin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launchID := schedule.NewFeishuLaunchID(row.ID)
+	token, err := principals.IssueAgentCredential(p.ID, launchID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := &fakeFeishuMessageSender{botID: "feishu:origin-app"}
+	other := &fakeFeishuMessageSender{botID: "feishu:other-app", bound: true}
+	caller := &pb.Session{Id: "scheduled", Name: "conversation", LaunchId: launchID, State: "running"}
+	srv := &hubServer{principals: principals, schedule: store, feishuMessageSenders: []feishuMessageSender{other, origin}, listTargets: func() []*pb.Target {
+		return []*pb.Target{{Id: "target", Sessions: []*pb.Session{caller, {Id: "other-session", Name: "other"}}}}
+	}}
+	ctx := actorCtx(token.Token)
+	req := &pb.SendFeishuMessageRequest{SessionId: caller.Id, ReceiveIdType: "chat_id", ReceiveId: "oc-a", Text: "scheduled"}
+	resp, err := srv.SendFeishuMessage(ctx, req)
+	if err != nil || resp.GetMessageId() != "om-sent" || origin.scheduledSends != 1 || other.sends != 0 {
+		t.Fatalf("send: %+v %v, origin=%d other=%d", resp, err, origin.scheduledSends, other.sends)
+	}
+
+	req.SessionId = "other-session"
+	if _, err := srv.SendFeishuMessage(ctx, req); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("another session: %v", err)
+	}
+	req.SessionId = caller.Id
+	req.ReceiveIdType, req.ReceiveId = feishumsg.Self, ""
+	if _, err := srv.SendFeishuMessage(ctx, req); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("personal message from scheduled launch: %v", err)
+	}
+	req.ReceiveIdType, req.ReceiveId = "chat_id", "oc-a"
+	srv.feishuMessageSenders = []feishuMessageSender{other}
+	if _, err := srv.SendFeishuMessage(ctx, req); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("missing origin bot: %v", err)
+	}
+	srv.feishuMessageSenders = []feishuMessageSender{other, origin}
+	if _, err := store.Delete(row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.SendFeishuMessage(ctx, req); status.Code(err) != codes.FailedPrecondition || origin.sends != 1 || other.sends != 0 {
+		t.Fatalf("deleted origin: %v, origin=%d other=%d", err, origin.sends, other.sends)
+	}
 }
 
 func TestSendFeishuMessageAuthorizationAndRouting(t *testing.T) {

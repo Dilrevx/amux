@@ -16,6 +16,9 @@ var english []byte
 //go:embed zh-CN.json
 var chinese []byte
 
+// SendOnlyEnv selects the group-send tool list for a scheduled task child.
+const SendOnlyEnv = "AMUX_MCP_FEISHU_SEND_ONLY"
+
 var catalog = func() *i18n.Catalog {
 	c, err := i18n.New(english, chinese)
 	if err != nil {

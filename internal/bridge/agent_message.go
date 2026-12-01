@@ -11,6 +11,10 @@ import (
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
+func (b *Bridge) AgentMessageBotID() string {
+	return b.currentBridgeId()
+}
+
 // HasAgentMessageBinding checks every supported conversation binding without
 // exposing credentials or accepting a Bot selector from the Agent.
 func (b *Bridge) HasAgentMessageBinding(targetID, sessionName string) (bool, error) {
@@ -23,18 +27,28 @@ func (b *Bridge) HasAgentMessageBinding(targetID, sessionName string) (bool, err
 // SendAgentMessage uses this Bridge's tenant credentials only. The Hub verifies
 // the caller and resolves a unique Bot before entering this boundary.
 func (b *Bridge) SendAgentMessage(ctx context.Context, targetID, sessionName string, msg feishumsg.Message) (feishumsg.Result, error) {
-	if err := msg.Validate(); err != nil {
-		return feishumsg.Result{}, err
-	}
-	if msg.ReceiveIDType == feishumsg.Self {
-		return feishumsg.Result{}, errors.New(feishumsg.Copy("group_only"))
-	}
 	bound, err := b.HasAgentMessageBinding(targetID, sessionName)
 	if err != nil {
 		return feishumsg.Result{}, errors.New(feishumsg.Copy("lookup", err))
 	}
 	if !bound {
 		return feishumsg.Result{}, errors.New(feishumsg.Copy("unbound"))
+	}
+	return b.sendGroupAgentMessage(ctx, targetID, sessionName, msg)
+}
+
+// SendScheduledAgentMessage is used after the Hub resolves this Bridge from
+// the verified origin of the caller's scheduled launch.
+func (b *Bridge) SendScheduledAgentMessage(ctx context.Context, targetID, sessionName string, msg feishumsg.Message) (feishumsg.Result, error) {
+	return b.sendGroupAgentMessage(ctx, targetID, sessionName, msg)
+}
+
+func (b *Bridge) sendGroupAgentMessage(ctx context.Context, targetID, sessionName string, msg feishumsg.Message) (feishumsg.Result, error) {
+	if err := msg.Validate(); err != nil {
+		return feishumsg.Result{}, err
+	}
+	if msg.ReceiveIDType == feishumsg.Self {
+		return feishumsg.Result{}, errors.New(feishumsg.Copy("group_only"))
 	}
 	if b.client == nil {
 		return feishumsg.Result{}, errors.New(feishumsg.Copy("unavailable"))

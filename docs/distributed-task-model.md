@@ -135,6 +135,9 @@ resolved like CLI `amux schedule create <session-ref>`, then Submit-s into that
 Session on fire (`Scheduler.deliverReuseSession`), which can wake the Agent;
 the Hub records its exact Turn and reconciles canonical terminal outcomes.
 Admission statuses such as `ok` or `skipped:offline` remain distinct from completion.
+An identified child Task with a verified Feishu conversation origin can call
+`amux.feishu_send_message` using that origin's Bot for its scheduled launch.
+The child MCP tool list for this transport contains only group send.
 Recurring rules advance after each attempted fire, including delivery failure;
 consumed one-shot rules are not retried. Disabling or deleting a Schedule does
 not cancel an already admitted Task. See `internal/schedule/spec.go`,

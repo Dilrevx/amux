@@ -17,8 +17,8 @@ type LayoutFunc func(agentType string) (map[adapter.Surface]adapter.Placement, e
 // sandbox workspace and returns extra launch args. Agent-facing content follows
 // the AGENTS.md projection model (claude additionally gets a CLAUDE.md import);
 // skill directories only project when the profile pack is materialized on this
-// host. Task child sessions intentionally do not receive the built-in amux MCP
-// server by default; only their parent/main agent should schedule subtasks.
+// host. Profile materialization does not install the built-in MCP server.
+// Runtime applies launch-specific tools when applicable.
 func MaterializeIntoSandbox(spec *pb.AgentProfileSpec, sb *task.Sandbox, layout LayoutFunc, amuxHome string) ([]string, error) {
 	if spec == nil {
 		return nil, nil

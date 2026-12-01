@@ -50,6 +50,14 @@ A private `/amux` card can link a browser signed into the host console to its ve
 
 ## Bridge responsibilities
 
+An identified scheduled subtask or new-session-per-run launch can send group
+messages through the Bot recorded in its verified Feishu conversation origin.
+The scheduler scopes that sender to the individual launch. Without a verified
+origin the launch gets no scheduled sender. Bot selection is independent of
+schedule result delivery settings. The normal group destination checks apply.
+Scheduled subtasks expose the group send tool through their built-in MCP
+transport, or the CLI tool call on engines without that transport.
+
 Agents can use `amux.feishu_send_message` to send plain text or Markdown through
 their Session's bound Bot in group chats. `format` defaults to `text`; `format=markdown` sends
 the `text` body as a Feishu `post` with an `md` element for both new messages and

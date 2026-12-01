@@ -2,6 +2,15 @@
   "description": {
     "other": "Send plain text or Markdown with Bot identity. Specify receive_id + receive_id_type=chat_id or a group reply_to_message_id to use the current Session’s bound Bot. For a private message to the login in the current isolated Feishu Session, use receive_id_type=self where a personal Bot is configured. Requires user authorization for the destination and content. Returns message_id."
   },
+  "scheduled_group_description": {
+    "other": "Send plain text or Markdown to a Feishu group using the Bot recorded in this schedule’s origin. Use receive_id with receive_id_type=chat_id or a group reply_to_message_id. Requires user authorization for the destination and content. Returns message_id."
+  },
+  "scheduled_group_receive_id": {
+    "other": "Group chat ID. Omit when replying to a group message."
+  },
+  "scheduled_group_receive_id_type": {
+    "other": "Use chat_id with the group receive_id."
+  },
   "receive_id": {
     "other": "Group chat ID; omit for replies and receive_id_type=self."
   },

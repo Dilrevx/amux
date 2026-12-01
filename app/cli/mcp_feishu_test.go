@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/amuxos/amux/internal/feishumsg"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"google.golang.org/grpc"
 )
@@ -83,6 +84,17 @@ func TestMCPFeishuSendMessage(t *testing.T) {
 	result, _ = h.handle(context.Background(), tool.Name, json.RawMessage(`{"reply_to_message_id":"om-a","text":"hello"}`))
 	if !result.IsError || fake.req.GetUuid() == "" || !strings.Contains(result.Content[0].Text, fake.req.GetUuid()) {
 		t.Fatal("failed send lost retry key")
+	}
+}
+
+func TestScheduledFeishuMCPListsOnlyGroupSend(t *testing.T) {
+	t.Setenv(feishumsg.SendOnlyEnv, "1")
+	tools := runtimeAMUXTools(context.Background())
+	if len(tools) != 1 || tools[0].Name != "amux.feishu_send_message" {
+		t.Fatalf("scheduled tools = %+v", tools)
+	}
+	if strings.Contains(string(tools[0].InputSchema), `"self"`) {
+		t.Fatalf("scheduled tool permits self delivery: %s", tools[0].InputSchema)
 	}
 }
 

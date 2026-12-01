@@ -1697,7 +1697,7 @@ func stripScheduledSessionClonedEnv(env []string) []string {
 // prepareScheduledNewSession populates control-plane execution identity,
 // actor token, and resolved profile spec when run_mode=new-session-per-run
 // creates a fresh session from a template session.
-func (s *hubServer) prepareScheduledNewSession(_ context.Context, _ schedule.Task, template *pb.Session, req *sessionlaunch.StartRequest) error {
+func (s *hubServer) prepareScheduledNewSession(_ context.Context, row schedule.Task, template *pb.Session, req *sessionlaunch.StartRequest) error {
 	if template == nil || req == nil {
 		return nil
 	}
@@ -1711,23 +1711,35 @@ func (s *hubServer) prepareScheduledNewSession(_ context.Context, _ schedule.Tas
 			}
 		}
 		if profile, err := resolve(ref); err == nil {
-			// Populate runtime type and model from the template session so v2
-			// portable profiles (whose Type/Model are intentionally blank until
-			// projected) materialize cleanly without duplicating native args.
-			if strings.TrimSpace(profile.Type) == "" {
-				profile.Type = strings.TrimSpace(template.AgentType)
-			}
-			if strings.TrimSpace(profile.ExecutionRuntimeRef) == "" {
-				profile.ExecutionRuntimeRef = strings.TrimSpace(template.AgentType)
-			}
-			if strings.TrimSpace(profile.Model) == "" {
-				profile.Model = strings.TrimSpace(template.EffectiveModel)
-				if profile.Model == "" {
-					profile.Model, _ = agentprofile.AgentArgsModel(template.AgentType, req.Launch.ExtraArgs)
+			if len(req.Launch.ExtraArgs) == 0 {
+				// Runtime summaries omit the native launch arguments. Rebuild the
+				// selected model's provider configuration from the Agent Profile.
+				opts := agentprofile.LaunchOptions{Model: template.GetEffectiveModel()}
+				if profile.Type == "" || profile.Type != template.GetAgentType() {
+					opts.Runtime = template.GetAgentType()
 				}
+				launch, err := agentprofile.ProjectProfileLaunchWithDefaults(profile, nil, req.Launch.Env, opts)
+				if err != nil {
+					return err
+				}
+				req.Launch = launch
+			} else {
+				// A full template already carries native model/provider arguments.
+				if strings.TrimSpace(profile.Type) == "" {
+					profile.Type = strings.TrimSpace(template.AgentType)
+				}
+				if strings.TrimSpace(profile.ExecutionRuntimeRef) == "" {
+					profile.ExecutionRuntimeRef = strings.TrimSpace(template.AgentType)
+				}
+				if strings.TrimSpace(profile.Model) == "" {
+					profile.Model = strings.TrimSpace(template.EffectiveModel)
+					if profile.Model == "" {
+						profile.Model, _ = agentprofile.AgentArgsModel(template.AgentType, req.Launch.ExtraArgs)
+					}
+				}
+				req.Launch.AgentProfile = profile.PinnedRef()
+				req.Launch.ProfileSpec = agentprofile.ToPBProfileSpec(profile)
 			}
-			req.Launch.AgentProfile = profile.PinnedRef()
-			req.Launch.ProfileSpec = agentprofile.ToPBProfileSpec(profile)
 		}
 	}
 	if s.principals == nil {
@@ -1749,7 +1761,16 @@ func (s *hubServer) prepareScheduledNewSession(_ context.Context, _ schedule.Tas
 		req.Workspace.Cwd = ""
 	}
 	launchID := "launch-" + uuid.NewString()
-	token, expiresAt := s.issueAgentActorToken(refreshed, sessionAgentCredentialSubject(req.TargetID, req.Name))
+	subject := sessionAgentCredentialSubject(req.TargetID, req.Name)
+	botID, err := s.scheduledFeishuBotID(row.ID)
+	if err != nil {
+		return errors.New(feishumsg.Copy("lookup", err))
+	}
+	if botID != "" {
+		launchID = schedule.NewFeishuLaunchID(row.ID)
+		subject = launchID
+	}
+	token, expiresAt := s.issueAgentActorToken(refreshed, subject)
 	req.ExecutionIdentity = principal.ToProtoIdentity(refreshed)
 	req.LaunchID = launchID
 	req.AgentActorToken = token

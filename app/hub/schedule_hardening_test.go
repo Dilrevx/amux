@@ -3,9 +3,11 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/amuxos/amux/internal/agentprofile"
 	"github.com/amuxos/amux/internal/principal"
 	"github.com/amuxos/amux/internal/schedule"
 	"github.com/amuxos/amux/internal/sessionlaunch"
@@ -14,6 +16,25 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestPrepareScheduledNewSessionRebuildsLaunchFromRuntimeSummary(t *testing.T) {
+	srv := &hubServer{resolveAgentProfile: func(string) (agentprofile.Profile, error) {
+		return agentprofile.Profile{
+			Type: "codex", Model: "template-default",
+			DefaultArgs: []string{"-c", "model_context_window=8192"},
+		}, nil
+	}}
+	template := &pb.Session{AgentProfile: "test/profile", AgentType: "codex", EffectiveModel: "selected-template-model"}
+	var req sessionlaunch.StartRequest
+	if err := srv.prepareScheduledNewSession(context.Background(), schedule.Task{}, template, &req); err != nil {
+		t.Fatal(err)
+	}
+	model, _ := agentprofile.AgentArgsModel("codex", req.Launch.ExtraArgs)
+	if model != template.EffectiveModel || req.Launch.ProfileSpec.GetModel() != model ||
+		!slices.Contains(req.Launch.ExtraArgs, "model_context_window=8192") {
+		t.Fatalf("scheduled projection: %+v", req.Launch)
+	}
+}
 
 func TestPrepareScheduledNewSessionRefreshesIdentityAndMintsToken(t *testing.T) {
 	principals := agentTokenTestStore(t)
@@ -41,7 +62,7 @@ func TestPrepareScheduledNewSessionRefreshesIdentityAndMintsToken(t *testing.T) 
 	req := &sessionlaunch.StartRequest{
 		TargetID: "t1",
 		Name:     "sched-1-20260601-100000-1",
-		Launch: sessionlaunch.StartRequest{}.Launch,
+		Launch:   sessionlaunch.StartRequest{}.Launch,
 		Workspace: sessionlaunch.WorkspaceRequest{
 			Cwd: template.Cwd,
 		},

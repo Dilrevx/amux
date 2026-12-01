@@ -150,7 +150,7 @@ func (s *Scheduler) TriggerNow(ctx context.Context, id int64) (Execution, string
 		}
 		submitCtx, cancel := context.WithTimeout(ctx, subtaskSubmitTimeout)
 		defer cancel()
-		taskID, submitErr := s.taskSubmit.SubmitScheduledTask(submitCtx, t.TaskSpecJson)
+		taskID, submitErr := s.taskSubmit.SubmitScheduledTask(context.WithValue(submitCtx, executionKey{}, &run), t.TaskSpecJson)
 		status := ""
 		if submitErr != nil {
 			markAdmissionError(&run, submitErr)
@@ -449,7 +449,7 @@ func (s *Scheduler) submitSubtask(ctx context.Context, t Task, run Execution) {
 
 	submitCtx, cancel := context.WithTimeout(ctx, subtaskSubmitTimeout)
 	defer cancel()
-	taskID, err := s.taskSubmit.SubmitScheduledTask(submitCtx, t.TaskSpecJson)
+	taskID, err := s.taskSubmit.SubmitScheduledTask(context.WithValue(submitCtx, executionKey{}, &run), t.TaskSpecJson)
 	status := ""
 	if err != nil {
 		markAdmissionError(&run, err)

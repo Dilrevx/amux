@@ -14,8 +14,10 @@ import (
 	"github.com/amuxos/amux/internal/agentprofile"
 	"github.com/amuxos/amux/internal/config"
 	"github.com/amuxos/amux/internal/executionauth"
+	"github.com/amuxos/amux/internal/feishumsg"
 	"github.com/amuxos/amux/internal/principal"
 	"github.com/amuxos/amux/internal/registry"
+	"github.com/amuxos/amux/internal/schedule"
 	"github.com/amuxos/amux/internal/task"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"github.com/google/uuid"
@@ -49,6 +51,7 @@ type taskScheduler interface {
 // in-process). amuxd is the task-truth (the placement index); the amuxlet is the
 // session-truth.
 type taskRouter struct {
+	scheduledFeishuBotID func(int64) (string, error)
 	pb.UnimplementedAmuxTaskServer
 	hub                 taskRouterHub
 	sched               taskScheduler
@@ -306,6 +309,15 @@ func (r *taskRouter) SubmitSubtask(ctx context.Context, req *pb.SubmitSubtaskReq
 	// token; it travels on the wire only, never into the persisted spec.
 	if identity.Identified() && r.principals != nil {
 		launchID := "launch-" + uuid.NewString()
+		if scheduleID := schedule.SubtaskScheduleID(ctx); trustedScheduledIdentity && scheduleID > 0 && r.scheduledFeishuBotID != nil {
+			botID, err := r.scheduledFeishuBotID(scheduleID)
+			if err != nil {
+				return nil, status.Error(codes.Unavailable, feishumsg.Copy("lookup", err))
+			}
+			if botID != "" {
+				launchID = schedule.NewFeishuLaunchID(scheduleID)
+			}
+		}
 		token, expiresAt := mintAgentActorToken(r.principals, identity, launchID)
 		req.LaunchId = launchID
 		req.AgentActorToken = token

@@ -101,6 +101,8 @@ Task 记录为准。`schedule_type=session-prompt` 时用显式 `session` sessio
 （或回落 `AMUX_SESSION_ID`），解析与 CLI `amux schedule create <session-ref>` 相同，到期
 Submit 到该 Session（`Scheduler.deliverReuseSession`），可唤醒 Agent；Hub 记录准确的 Turn，
 并以 canonical 终态对账。`ok` / `skipped:offline` 等提交状态与执行完成分开。
+具备已核验飞书会话来源的定时子 Task 可以在本次启动中通过
+`amux.feishu_send_message` 使用来源 Bot 发群消息。这一子 Task 的 MCP 工具列表只提供发群能力。
 重复规则在每次触发尝试后推进，即使投递失败；已消费的一次性规则不重试。停用或删除
 Schedule 不会取消已经接受的 Task。实现见 `internal/schedule/spec.go`、
 `internal/schedule/scheduler.go` 和 `app/cli/mcp_schedule.go`。

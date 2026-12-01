@@ -294,6 +294,7 @@ func newStartCmd() *cobra.Command {
 			go hubRPC.runTurnResultSweeper(ctx)
 			if scheduleStore != nil {
 				registerScheduleDeliveryWakers(hubRPC, bridges)
+				taskRouter.scheduledFeishuBotID = hubRPC.scheduledFeishuBotID
 				scheduler := schedule.NewWithTaskSubmitter(hub, scheduleStore, sessionStarter, taskRouter)
 				scheduler.SetSessionPromptAuthorizer(hubRPC.authorizeScheduledSessionPrompt)
 				scheduler.SetNewSessionLaunchPreparer(hubRPC.prepareScheduledNewSession)

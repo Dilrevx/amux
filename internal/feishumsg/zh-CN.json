@@ -2,6 +2,15 @@
   "description": {
     "other": "使用 Bot 身份发送纯文本或 Markdown。群聊通过当前 Session 绑定的 Bot 发送，指定 receive_id + receive_id_type=chat_id 或群消息的 reply_to_message_id。在配置了个人 Bot 的隔离飞书会话中，可用 receive_id_type=self 向当前登录的用户发私聊。须已获得用户对目标与内容的授权。返回 message_id。"
   },
+  "scheduled_group_description": {
+    "other": "使用定时任务的来源 Bot 向飞书群发送纯文本或 Markdown。新消息填写 receive_id 和 receive_id_type=chat_id，回复群消息填写 reply_to_message_id。发送内容和目标需经用户授权。返回 message_id。"
+  },
+  "scheduled_group_receive_id": {
+    "other": "群 chat_id，回复群消息时省略。"
+  },
+  "scheduled_group_receive_id_type": {
+    "other": "指定群 receive_id 时填写 chat_id。"
+  },
   "receive_id": {
     "other": "群聊 ID。回复或使用 receive_id_type=self 时省略。"
   },

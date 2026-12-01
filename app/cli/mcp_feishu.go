@@ -17,7 +17,7 @@ import (
 
 var newFeishuMessageClient = newAmuxdClient
 
-func feishuMessageTool() mcp.Tool {
+func feishuMessageTool(groupOnly bool) mcp.Tool {
 	properties := map[string]any{}
 	for _, name := range []string{"receive_id", "receive_id_type", "reply_to_message_id", "reply_in_thread", "text", "format", "uuid"} {
 		kind := "string"
@@ -26,11 +26,19 @@ func feishuMessageTool() mcp.Tool {
 		}
 		properties[name] = map[string]any{"type": kind, "description": feishumsg.Copy(name)}
 	}
-	properties["receive_id_type"].(map[string]any)["enum"] = []string{"chat_id", feishumsg.Self}
+	description := "description"
+	recipient := properties["receive_id_type"].(map[string]any)
+	recipient["enum"] = []string{"chat_id", feishumsg.Self}
+	if groupOnly {
+		description = "scheduled_group_description"
+		recipient["enum"] = []string{"chat_id"}
+		recipient["description"] = feishumsg.Copy("scheduled_group_receive_id_type")
+		properties["receive_id"].(map[string]any)["description"] = feishumsg.Copy("scheduled_group_receive_id")
+	}
 	properties["format"].(map[string]any)["enum"] = []string{"text", "markdown"}
 	properties["format"].(map[string]any)["default"] = "text"
 	schema, _ := json.Marshal(map[string]any{"type": "object", "properties": properties, "required": []string{"text"}, "additionalProperties": false})
-	return mcp.Tool{Name: "amux.feishu_send_message", Description: feishumsg.Copy("description"), InputSchema: schema}
+	return mcp.Tool{Name: "amux.feishu_send_message", Description: feishumsg.Copy(description), InputSchema: schema}
 }
 
 func (h *mcpHandler) feishuSendMessage(ctx context.Context, args json.RawMessage) (mcp.ToolResult, error) {

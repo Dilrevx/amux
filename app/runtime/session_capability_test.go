@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/amuxos/amux/internal/adapter"
+	"github.com/amuxos/amux/internal/feishumsg"
 	"github.com/amuxos/amux/internal/isolation"
 	"github.com/amuxos/amux/internal/principal"
+	"github.com/amuxos/amux/internal/schedule"
 	"github.com/amuxos/amux/internal/session"
 	"github.com/amuxos/amux/internal/sessionprotocol"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
@@ -91,6 +93,31 @@ func TestSessionCapabilityUnavailableAndTaskRestricted(t *testing.T) {
 	}
 	if !strings.Contains(sessionprotocol.FromEnv(env), "Task-owned child") || launchEnvValue(env, "PATH") != "/restricted" || len(args) != 3 || args[0] != "--user-flag" || args[1] != "--append-system-prompt" {
 		t.Fatal("child gained tool configuration")
+	}
+}
+
+func TestScheduledTaskChildProjectsFeishuGroupSend(t *testing.T) {
+	s, _, _ := memoryTestServer(t)
+	child, err := s.mgr.CreateOwned("scheduled", "codex", "scheduled-task", "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mgr.SetExecutionIdentity(child, principal.LegacyHostIdentity(principal.SourceSchedule), schedule.NewFeishuLaunchID(12)); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		s.disableMCPAutoInject = !enabled
+		args, env, err := s.configureSessionCapability(context.Background(), child, nil, []string{"AMUX_ACTOR_TOKEN=scheduled-token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mcpArgs := strings.Join(args, " ")
+		if enabled != strings.Contains(mcpArgs, "mcp_servers.amux.env."+feishumsg.SendOnlyEnv+`="1"`) ||
+			enabled != strings.Contains(mcpArgs, `AMUX_SESSION_ID="`+child.ID+`"`) ||
+			enabled != strings.Contains(mcpArgs, `AMUX_ACTOR_TOKEN="scheduled-token"`) ||
+			enabled != strings.Contains(sessionprotocol.FromEnv(env), "amux.feishu_send_message") {
+			t.Fatalf("enabled=%v args=%v instruction=%s", enabled, args, sessionprotocol.FromEnv(env))
+		}
 	}
 }
 

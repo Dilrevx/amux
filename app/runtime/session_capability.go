@@ -7,15 +7,17 @@ import (
 	"strings"
 
 	"github.com/amuxos/amux/internal/adapter"
+	"github.com/amuxos/amux/internal/feishumsg"
 	"github.com/amuxos/amux/internal/isolation"
 	"github.com/amuxos/amux/internal/memoryprotocol"
 	"github.com/amuxos/amux/internal/principal"
+	"github.com/amuxos/amux/internal/schedule"
 	"github.com/amuxos/amux/internal/session"
 	"github.com/amuxos/amux/internal/sessionprotocol"
 )
 
-// This runs for raw, Profile, resumed and Task-owned launches. It adds guidance,
-// never a control credential or MCP server to a Task child.
+// This runs for raw, Profile, resumed and Task-owned launches. A task child can
+// receive the Feishu group-send transport with a Hub-minted scheduled launch.
 func (s *server) configureSessionCapability(ctx context.Context, sess *session.Session, args, env []string) ([]string, []string, error) {
 	// An unconfigured server (used by narrow process fixtures) has no resource
 	// root. Never turn an empty data directory into writes under the caller cwd.
@@ -25,7 +27,23 @@ func (s *server) configureSessionCapability(ctx context.Context, sess *session.S
 	snap := sess.Snapshot()
 	child := snap.OwnerTaskId != ""
 	transport := "unavailable; report this if session/schedule control is requested"
-	if !child {
+	if child {
+		if !s.disableMCPAutoInject && schedule.FeishuLaunchScheduleID(snap.LaunchID) != 0 &&
+			launchEnvValue(env, "AMUX_ACTOR_TOKEN") != "" {
+			cli := adapter.ExecutionCapabilitiesFor(snap.AgentType).MCPArgSurface == adapter.MCPArgSurfaceNone
+			scopedEnv := memoryprotocol.SetEnv(append([]string(nil), env...), feishumsg.SendOnlyEnv, "1")
+			toolArgs, toolEnv, err := s.prepareAmuxTools(ctx, snap, args, scopedEnv, cli)
+			if err != nil {
+				s.reportLaunchWarning(sess)(err.Error())
+			} else {
+				args, env = toolArgs, toolEnv
+				transport = "MCP (amux.feishu_send_message for group messages)"
+				if cli {
+					transport = "CLI (send a group message with amux mcp call amux.feishu_send_message and a JSON object on stdin)"
+				}
+			}
+		}
+	} else {
 		if sessionCapabilityUsesCLI(snap) {
 			var err error
 			var cliArgs, cliEnv []string
