@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/amuxos/amux/internal/agentui"
 	"github.com/amuxos/amux/internal/i18n"
@@ -40,6 +39,12 @@ type turnBubbleEvent struct {
 	Timestamp int64  `json:"timestamp"`
 }
 
+type turnBubbleNode struct {
+	kind      string
+	fields    map[string]string
+	timestamp int64
+}
+
 type turnBubbleAPI func(context.Context, *larkcore.ApiReq) (*larkcore.ApiResp, error)
 
 type turnProcessBubble struct {
@@ -50,14 +55,18 @@ type turnProcessBubble struct {
 
 	// The stream processor owns the protocol state. Card rendering reads only
 	// confirmed, after Feishu acknowledges the initial write.
-	confirmed            atomic.Bool
-	ids                  turnBubbleIDs
-	stopped              bool
-	lastPush             time.Time
-	thought, sentThought string
-	reasoningID          string
-	reasoningCount       int
-	tools                map[string]bool
+	confirmed         atomic.Bool
+	ids               turnBubbleIDs
+	stopped           bool
+	lastPush          time.Time
+	lastThinking      string
+	pendingThinking   string
+	lastReasoningText string
+	reasoningCount    int
+	lastReasoningID   string
+	lastTimestamp     int64
+	pending           []turnBubbleNode
+	tools             map[string]bool
 }
 
 func (b *Bridge) newTurnProcessBubble(chat *LarkChat, sessionID, turnID string) *turnProcessBubble {
@@ -130,23 +139,29 @@ func (b *turnProcessBubble) request(ctx context.Context, method, path string, qu
 
 func (b *turnProcessBubble) start(ctx context.Context) {
 	if b != nil && !b.stopped && b.ids.COTID == "" {
-		b.publish(ctx, nil, "")
+		b.publish(ctx, "")
 	}
 }
 
-func (b *turnProcessBubble) observe(ctx context.Context, view *agentui.ActivityView, thinking, hidden bool) {
+func (b *turnProcessBubble) observe(ctx context.Context, view *agentui.ActivityView, thinking, narration string, hidden bool) bool {
 	if b == nil || b.stopped || view == nil || view.TurnID != b.turnID {
-		return
+		return false
 	}
 	if hidden {
-		b.thought = ""
-	} else if thinking {
-		// Use the presenter's bounded, user-visible processing update.
-		b.thought = strings.TrimSpace(view.CurrentStep)
+		b.hidePendingThinking()
+		narration = ""
 	}
+	if thinking = strings.TrimSpace(thinking); thinking != "" && thinking != b.lastThinking {
+		b.lastThinking = thinking
+		if !hidden {
+			b.pendingThinking = thinking
+		}
+	}
+	newTool := b.recordTools(view.Tools, narration, "")
 	if view.Status == "running" && time.Since(b.lastPush) >= turnBubbleInterval {
-		b.publish(ctx, view, "")
+		b.publish(ctx, "")
 	}
+	return newTool
 }
 
 func (b *turnProcessBubble) finish(ctx context.Context, view *agentui.ActivityView, status string, hidden bool) {
@@ -154,40 +169,61 @@ func (b *turnProcessBubble) finish(ctx context.Context, view *agentui.ActivityVi
 		return
 	}
 	if hidden {
-		b.thought = ""
+		b.hidePendingThinking()
 	}
-	b.publish(ctx, view, status)
+	if view != nil && view.TurnID == b.turnID {
+		b.recordTools(view.Tools, "", status)
+	}
+	b.publish(ctx, status)
 	b.stopped = true
 }
 
-func (b *turnProcessBubble) publish(ctx context.Context, view *agentui.ActivityView, terminal string) {
-	now := time.Now()
-	var events []turnBubbleEvent
-	add := func(kind string, fields map[string]string) {
-		content, _ := json.Marshal(fields)
-		events = append(events, turnBubbleEvent{Type: kind, Content: string(content), Timestamp: now.UnixMilli()})
+func (b *turnProcessBubble) hidePendingThinking() {
+	b.pendingThinking = ""
+	b.lastReasoningText = ""
+	kept := b.pending[:0]
+	for _, node := range b.pending {
+		switch node.kind {
+		case "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END":
+			continue
+		}
+		kept = append(kept, node)
 	}
-	addReasoning := func(text string) {
-		b.reasoningCount++
-		b.reasoningID = fmt.Sprintf("%s-reasoning-%d", b.turnID, b.reasoningCount)
-		add("REASONING_MESSAGE_START", map[string]string{"messageId": b.reasoningID, "role": "reasoning"})
-		add("REASONING_MESSAGE_CONTENT", map[string]string{"messageId": b.reasoningID, "delta": text})
-		add("REASONING_MESSAGE_END", map[string]string{"messageId": b.reasoningID})
-	}
+	clear(b.pending[len(kept):])
+	b.pending = kept
+}
 
-	var tools []agentui.ToolEvent
-	if view != nil && view.TurnID == b.turnID {
-		tools = view.Tools
+func (b *turnProcessBubble) add(kind string, fields map[string]string) {
+	b.pending = append(b.pending, turnBubbleNode{kind: kind, fields: fields, timestamp: time.Now().UnixMilli()})
+}
+
+func (b *turnProcessBubble) addReasoning(text string) {
+	if text == "" || text == b.lastReasoningText {
+		return
 	}
-	if b.thought != "" && b.thought != b.sentThought &&
-		(terminal != "" || len(tools) > len(b.tools) || utf8.RuneCountInString(b.thought) >= 24) {
-		addReasoning(b.thought)
-		b.sentThought = b.thought
-	}
+	b.reasoningCount++
+	reasoningID := b.reasoningID(b.reasoningCount)
+	b.lastReasoningText = text
+	b.add("REASONING_MESSAGE_START", map[string]string{"messageId": reasoningID, "role": "reasoning"})
+	b.add("REASONING_MESSAGE_CONTENT", map[string]string{"messageId": reasoningID, "delta": text})
+	b.add("REASONING_MESSAGE_END", map[string]string{"messageId": reasoningID})
+}
+
+func (b *turnProcessBubble) reasoningID(index int) string {
+	return fmt.Sprintf("%s-reasoning-%d", b.turnID, index)
+}
+
+func (b *turnProcessBubble) flushThinking() {
+	b.addReasoning(b.pendingThinking)
+	b.pendingThinking = ""
+}
+
+func (b *turnProcessBubble) recordTools(tools []agentui.ToolEvent, narration, terminal string) bool {
 	locale := b.locale
 	if locale == "" {
 		locale = i18n.Chinese
 	}
+	newTool := false
 	for _, tool := range tools {
 		if tool.ID == "" {
 			continue
@@ -197,21 +233,27 @@ func (b *turnProcessBubble) publish(ctx context.Context, view *agentui.ActivityV
 			continue
 		}
 		if !sent {
-			if b.reasoningID == "" {
-				addReasoning(managementCatalog.Format(locale, "processing.bubble.tools"))
+			if !newTool {
+				// Preserve this thought before the tool even if both are sent
+				// in the same batch as the next phase's thought and tools.
+				b.flushThinking()
+				b.addReasoning(truncateCardText(strings.TrimSpace(narration), 300))
+				newTool = true
 			}
 			title := strings.TrimSpace(tool.Title)
 			if title == "" {
 				title = strings.TrimSpace(tool.Name)
 			}
 			if title == "" {
-				title = managementCatalog.Format(locale, "processing.bubble.tools")
+				title = managementCatalog.Format(locale, "processing.bubble.tool")
 			}
-			add("TOOL_CALL_START", map[string]string{
+			// Give tool calls their own timeline nodes. Feishu groups calls
+			// linked to a reasoning message, which can move them across steps.
+			b.add("TOOL_CALL_START", map[string]string{
 				"toolCallId": tool.ID, "toolCallName": tool.Name,
-				"title": truncateCardText(title, 100), "icon": "default", "parentMessageId": b.reasoningID,
+				"title": truncateCardText(title, 100), "icon": "default",
 			})
-			add("TOOL_CALL_END", map[string]string{"toolCallId": tool.ID})
+			b.add("TOOL_CALL_END", map[string]string{"toolCallId": tool.ID})
 			b.tools[tool.ID] = false
 		}
 		var status string
@@ -229,34 +271,56 @@ func (b *turnProcessBubble) publish(ctx context.Context, view *agentui.ActivityV
 			marker, _ := json.Marshal(map[string]string{
 				"type": "text", "text": managementCatalog.Format(locale, "processing.bubble.tool."+status),
 			})
-			add("TOOL_CALL_RESULT", map[string]string{
+			b.add("TOOL_CALL_RESULT", map[string]string{
 				"toolCallId": tool.ID, "messageId": "result-" + tool.ID,
 				"role": "tool", "content": string(marker),
 			})
 			b.tools[tool.ID] = true
 		}
 	}
-	if len(events) == 0 && (view != nil || b.ids.COTID != "") && terminal == "" {
+	return newTool
+}
+
+func (b *turnProcessBubble) publish(ctx context.Context, terminal string) {
+	b.flushThinking()
+	if len(b.pending) == 0 && b.ids.COTID != "" && terminal == "" {
 		return
 	}
-	prologueID := b.turnID + "-reasoning-0"
+	now := time.Now()
+	events := make([]turnBubbleEvent, 0, len(b.pending)+4)
+	add := func(kind string, fields map[string]string, timestamp int64) {
+		content, _ := json.Marshal(fields)
+		// Preserve observation time and give same-millisecond events a stable order.
+		b.lastTimestamp = max(timestamp, b.lastTimestamp+1)
+		events = append(events, turnBubbleEvent{Type: kind, Content: string(content), Timestamp: b.lastTimestamp})
+	}
+	prologueID := b.reasoningID(0)
 	run := map[string]string{"threadId": b.sessionID, "runId": b.turnID}
 	if b.ids.COTID == "" {
-		nodes := events
-		events = nil
-		add("RUN_STARTED", run)
-		add("REASONING_START", map[string]string{"messageId": prologueID})
-		events = append(events, nodes...)
+		startedAt := now.UnixMilli()
+		if len(b.pending) > 0 {
+			startedAt = b.pending[0].timestamp
+		}
+		add("RUN_STARTED", run, startedAt)
+		add("REASONING_START", map[string]string{"messageId": prologueID}, startedAt)
 	}
+	for _, node := range b.pending {
+		add(node.kind, node.fields, node.timestamp)
+		if node.kind == "REASONING_MESSAGE_END" {
+			b.lastReasoningID = node.fields["messageId"]
+		}
+	}
+	clear(b.pending)
+	b.pending = b.pending[:0]
 	if terminal != "" {
-		reasoningID := b.reasoningID
+		reasoningID := b.lastReasoningID
 		if reasoningID == "" {
 			reasoningID = prologueID
 		}
-		add("REASONING_END", map[string]string{"messageId": reasoningID})
+		add("REASONING_END", map[string]string{"messageId": reasoningID}, now.UnixMilli())
 		if terminal == "done" {
 			run["status"] = "done"
-			add("RUN_FINISHED", run)
+			add("RUN_FINISHED", run, now.UnixMilli())
 		}
 	}
 

@@ -223,7 +223,10 @@ without restarting AMUX.
 - **Original card (default)** keeps the existing inline layout, dividers and
   collapsible panels.
 - **Native bubble** opens a Feishu `message_cot` message when the Turn starts.
-  It shows bounded user-visible thinking updates and individual tool calls.
+  It shows bounded user-visible thinking updates, assistant progress followed
+  by a tool call, and individual tool calls as they occur in the same bubble.
+  A tool can appear before any thinking update. Hidden thinking keeps only the
+  tool activity in the bubble.
   After successful completion, AMUX sends a result card with the execution
   status, model, usage and answer together. The result also mentions the
   initiators when the corresponding experiment is enabled. Long answers use

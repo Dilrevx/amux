@@ -562,6 +562,7 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 		var process atomic.Pointer[processPresentation]
 		var restoringTurn bool
 		var deferredBubbleAnswer string
+		var bubbleNarrationPending bool
 		bubbleOnly := func() bool {
 			current := process.Load()
 			return current != nil && current.bubble != nil && current.bubble.confirmed.Load()
@@ -863,6 +864,7 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 							state.ResetForNewTurn(action.Turn.ID)
 							current := processForTurn(action.Turn.ID)
 							deferredBubbleAnswer = ""
+							bubbleNarrationPending = false
 							activity.Reset()
 							activitySender.Reset()
 							presentationGate.Reset()
@@ -917,6 +919,9 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 						}
 						if strings.TrimSpace(action.Text) != "" && action.Source != agentui.SourceSystem {
 							endPlaceholder()
+						}
+						if strings.TrimSpace(action.Text) != "" {
+							bubbleNarrationPending = action.Source == agentui.SourceAgent
 						}
 						if action.Source == agentui.SourceSystem {
 							if text, ok := bridgeProviderFailureNotice(
@@ -985,6 +990,7 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 						if strings.TrimSpace(action.Text) != "" && action.Source != agentui.SourceSystem {
 							endPlaceholder()
 						}
+						bubbleNarrationPending = action.Source == agentui.SourceAgent && strings.TrimSpace(action.Text) != ""
 						if summary := state.reply.Replace(action.Text); summary != "" {
 							view := state.ActivityView()
 							if view == nil && !state.reply.HasCompletedMessage() {
@@ -1011,6 +1017,7 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 						if isFollowupPrompt(action.Text) {
 							turn.MarkWaiting()
 						}
+						bubbleNarrationPending = false
 						before, after, finalAnswer := state.reply.ReconcileFinalAnswer(action.Text)
 						if before != after {
 							if view := state.ActivityView(); view != nil {
@@ -1051,8 +1058,16 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 							if bubble := processForTurn(view.TurnID).bubble; bubble != nil && bubble.confirmed.Load() &&
 								presentationGate.ShouldPublishActivity(view, len(activity.Subtasks()) > 0) &&
 								presentationGate.mode == turnActivityPresentationNormal {
+								// A subsequent tool confirms preceding assistant text
+								// as progress. Keep the final answer on the result card.
+								var narration string
+								if bubbleNarrationPending && uiEvent.Tool != nil {
+									narration = state.reply.LastMessage()
+								}
 								wasVisible := bubble.confirmed.Load()
-								bubble.observe(ctx, view, uiEvent.Kind == agentui.KindThinkingDelta, thinkingProcess() == config.FeishuThinkingProcessHidden)
+								if bubble.observe(ctx, view, view.CurrentStep, narration, thinkingProcess() == config.FeishuThinkingProcessHidden) {
+									bubbleNarrationPending = false
+								}
 								bubbleChanged = wasVisible != bubble.confirmed.Load()
 							}
 						}
@@ -1369,7 +1384,7 @@ func (b *Bridge) startStream(rootMsgID, targetID, sessionName, agentProfile, age
 					if current := process.Load(); current != nil && bubbleOnly() && !b.isTurnSuperseded(rootMsgID) &&
 						presentationGate.mode == turnActivityPresentationNormal {
 						wasVisible := current.bubble.confirmed.Load()
-						current.bubble.observe(ctx, view, false, thinkingProcess() == config.FeishuThinkingProcessHidden)
+						current.bubble.observe(ctx, view, "", "", thinkingProcess() == config.FeishuThinkingProcessHidden)
 						if wasVisible != current.bubble.confirmed.Load() {
 							publishActivity(view, true)
 						}

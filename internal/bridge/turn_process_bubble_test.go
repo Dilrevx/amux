@@ -57,37 +57,74 @@ func TestTurnProcessBubblePostsNativeEventsInOriginalTopic(t *testing.T) {
 	}
 	bubble.locale = i18n.English
 	ctx := context.Background()
-	view := &agentui.ActivityView{
-		TurnID: "turn-one", Status: "running", CurrentStep: "Checking the test configuration",
-		Tools: []agentui.ToolEvent{{ID: "read", Name: "Read", Title: "Read config", Status: "running", InputJSON: json.RawMessage(`{"token":"private-argument"}`)}},
-	}
-	bubble.observe(ctx, view, true, false)
+	bubble.start(ctx)
 	if !bubble.confirmed.Load() {
 		t.Fatal("could not activate native bubble")
 	}
+	// All of these changes arrive before an append is due.
+	bubble.lastPush = time.Now().Add(time.Hour)
+	view := &agentui.ActivityView{
+		TurnID: "turn-one", Status: "running",
+		Tools: []agentui.ToolEvent{{ID: "read", Name: "Read", Title: "Read config", Status: "running", InputJSON: json.RawMessage(`{"token":"private-argument"}`)}},
+	}
+	bubble.observe(ctx, view, "", "", false)
 	view.Tools[0].Status = "failed"
 	view.Tools[0].Error = "private-diagnostic"
 	view.Tools[0].OutputPreview = "private-output"
+	bubble.observe(ctx, view, "", "", false)
+	bubble.observe(ctx, view, "核对配置", "", false)
+	view.Tools = append(view.Tools, agentui.ToolEvent{ID: "check", Name: "Check", Status: "completed"})
+	bubble.observe(ctx, view, "核对配置", "", false)
+	bubble.observe(ctx, view, "复核结果", "", false)
+	view.Tools = append(view.Tools, agentui.ToolEvent{ID: "verify", Name: "Verify", Status: "completed"})
+	bubble.observe(ctx, view, "复核结果", "", false)
+	view.Tools = append(view.Tools, agentui.ToolEvent{ID: "report", Name: "Report", Status: "completed"})
+	bubble.observe(ctx, view, "复核结果", "Checking the report", false)
 	bubble.finish(ctx, view, "done", false)
 	close(published)
 	var kinds []string
+	var processingOrder []string
+	var lastTimestamp int64
 	var payload strings.Builder
 	for batch := range published {
 		if batch.COTID != "ct-one" || batch.MessageID != "om-bubble" {
 			t.Fatalf("append used wrong bubble: %+v", batch.turnBubbleIDs)
 		}
 		for _, event := range batch.Events {
+			if event.Timestamp <= lastTimestamp {
+				t.Fatalf("event %s timestamp %d is out of order after %d", event.Type, event.Timestamp, lastTimestamp)
+			}
+			lastTimestamp = event.Timestamp
 			kinds = append(kinds, event.Type)
 			payload.WriteString(event.Content)
+			var fields map[string]string
+			if err := json.Unmarshal([]byte(event.Content), &fields); err != nil {
+				t.Fatal(err)
+			}
+			switch event.Type {
+			case "REASONING_MESSAGE_CONTENT":
+				processingOrder = append(processingOrder, fields["delta"])
+			case "TOOL_CALL_START":
+				if parent, present := fields["parentMessageId"]; present {
+					t.Fatalf("independent tool node %q has parent %q", fields["toolCallId"], parent)
+				}
+				processingOrder = append(processingOrder, fields["toolCallId"])
+			}
 		}
 	}
-	want := []string{"RUN_STARTED", "REASONING_START", "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END", "TOOL_CALL_START", "TOOL_CALL_END", "TOOL_CALL_RESULT", "REASONING_END", "RUN_FINISHED"}
+	if want := []string{"read", "核对配置", "check", "复核结果", "verify", "Checking the report", "report"}; !reflect.DeepEqual(processingOrder, want) {
+		t.Fatalf("native processing order = %v, want %v", processingOrder, want)
+	}
+	want := []string{"RUN_STARTED", "REASONING_START", "TOOL_CALL_START", "TOOL_CALL_END", "TOOL_CALL_RESULT"}
+	for range 3 {
+		want = append(want, "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END", "TOOL_CALL_START", "TOOL_CALL_END", "TOOL_CALL_RESULT")
+	}
+	want = append(want, "REASONING_END", "RUN_FINISHED")
 	if !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("native events = %v, want %v", kinds, want)
 	}
 	got := payload.String()
-	if !strings.Contains(got, "Checking the test configuration") || !strings.Contains(got, "Read config") ||
-		!strings.Contains(got, "Failed") || strings.Contains(got, "private-") {
+	if !strings.Contains(got, "Read config") || !strings.Contains(got, "Failed") || strings.Contains(got, "private-") {
 		t.Fatalf("incorrect native event payload: %s", got)
 	}
 }
@@ -103,6 +140,20 @@ func TestTurnProcessBubbleFallsBackOnRejectedAppend(t *testing.T) {
 		case r.URL.Path == turnBubblePath && r.Method == http.MethodPost:
 			_, _ = w.Write([]byte(`{"code":0,"data":{"cot_id":"ct-one","message_id":"om-bubble"}}`))
 		case r.URL.Path == turnBubblePath && r.Method == http.MethodPut:
+			var body struct {
+				Events []turnBubbleEvent `json:"events"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			for _, event := range body.Events {
+				if event.Type == "REASONING_MESSAGE_CONTENT" || strings.Contains(event.Content, "parentMessageId") {
+					t.Errorf("hidden thinking in event %+v", event)
+				}
+				if event.Type == "REASONING_END" && !strings.Contains(event.Content, `"messageId":"turn-reasoning-0"`) {
+					t.Errorf("reasoning end refers to a hidden node: %s", event.Content)
+				}
+			}
 			requests++
 			if requests == 1 {
 				_, _ = w.Write([]byte(`{"code":0}`))
@@ -125,8 +176,8 @@ func TestTurnProcessBubbleFallsBackOnRejectedAppend(t *testing.T) {
 	}
 	view := &agentui.ActivityView{TurnID: "turn", Status: "running", CurrentStep: "provider progress", Tools: []agentui.ToolEvent{{ID: "read", Name: "Read", Status: "running"}}}
 	ctx := context.Background()
-	bubble.observe(ctx, view, true, true)
-	if !bubble.confirmed.Load() || bubble.thought != "" {
+	bubble.observe(ctx, view, view.CurrentStep, "provider narration", true)
+	if !bubble.confirmed.Load() || bubble.pendingThinking != "" {
 		t.Fatal("successful tool-only bubble should respect hidden thinking")
 	}
 	meta := toolActivityCardMeta{
@@ -139,8 +190,11 @@ func TestTurnProcessBubbleFallsBackOnRejectedAppend(t *testing.T) {
 	}
 
 	view.Tools[0].Status = "completed"
+	bubble.lastPush = time.Now().Add(time.Hour)
+	view.Tools = append(view.Tools, agentui.ToolEvent{ID: "write", Name: "Write", Status: "completed"})
+	bubble.observe(ctx, view, "queued thinking", "queued narration", false)
 	bubble.finish(ctx, view, "done", true)
-	bubble.observe(ctx, view, true, true)
+	bubble.observe(ctx, view, view.CurrentStep, "", true)
 	meta.ProcessInBubble = bubble.confirmed.Load()
 	if meta.ProcessInBubble || !strings.Contains(renderToolActivityCard(meta, ""), "Read") || !bubble.stopped {
 		t.Fatal("a failed native update must restore inline details and stop retrying on the same turn")

@@ -2986,8 +2986,8 @@
   "management.choose.whether.to.show.background.tasks": {
     "other": "Choose whether to show background task progress cards"
   },
-  "processing.bubble.tools": {
-    "other": "Tool calls"
+  "processing.bubble.tool": {
+    "other": "Tool"
   },
   "processing.bubble.tool.done": {
     "other": "Completed"
