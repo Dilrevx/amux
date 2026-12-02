@@ -1,7 +1,9 @@
 package task
 
 import (
+	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -167,5 +169,30 @@ func TestSessionOwnerTaskIdPersists(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].OwnerTaskId != "task-1" {
 		t.Fatalf("owner_task_id not persisted: %+v", rows)
+	}
+}
+
+func TestIDsByParentPagesOnlyRequestedSession(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "tasks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for name, s := range map[string]Store{"memory": NewMemStore(), "sqlite": NewSQLStore(db)} {
+		t.Run(name, func(t *testing.T) {
+			for _, r := range []*TaskRun{{ID: "b", ParentSessionID: "other"}, {ID: "c", ParentSessionID: "wanted"}, {ID: "a", ParentSessionID: "wanted"}, {ID: "d", ParentSessionID: "wanted"}} {
+				if err := s.Save(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, err := s.IDsByParent(context.Background(), "wanted", "", 2)
+			if err != nil || !slices.Equal(first, []string{"a", "c"}) {
+				t.Fatalf("first page %q: %v", first, err)
+			}
+			next, err := s.IDsByParent(context.Background(), "wanted", "c", 2)
+			if err != nil || !slices.Equal(next, []string{"d"}) {
+				t.Fatalf("next page %q: %v", next, err)
+			}
+		})
 	}
 }

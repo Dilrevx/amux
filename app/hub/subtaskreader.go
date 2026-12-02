@@ -2,10 +2,12 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 
+	"github.com/amuxos/amux/internal/transport"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"google.golang.org/grpc/metadata"
 )
@@ -17,12 +19,34 @@ type bridgeSubtaskReader struct {
 }
 
 func (r *bridgeSubtaskReader) SubtaskIDsByParent(parentSessionID string) []string {
-	if r == nil || r.router == nil || r.router.index == nil {
+	if parentSessionID == "" || r == nil || r.router == nil || r.router.index == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), reconcileRouteTimeout)
 	defer cancel()
-	_, _ = r.router.ListSubtasks(ctx, &pb.ListSubtasksRequest{})
+	for _, target := range r.router.hub.ListTargets() {
+		q := transport.SubtaskIDQuery{ParentSessionID: parentSessionID}
+		for ctx.Err() == nil {
+			reply, err := r.router.hub.Route(ctx, target.Id, transport.SubtaskIDsByParent, q)
+			if err != nil || reply == nil || reply.Error != "" {
+				break
+			}
+			var ids []string
+			if json.Unmarshal(reply.Payload, &ids) != nil || len(ids) == 0 || len(ids) > transport.SubtaskIDPageSize {
+				break
+			}
+			for _, id := range ids {
+				if _, known := r.router.index.get(id); id > q.AfterID && !known {
+					r.router.index.put(id, taskPlacement{TargetID: target.Id, ParentSessionID: parentSessionID})
+				}
+			}
+			lastID := ids[len(ids)-1]
+			if len(ids) < transport.SubtaskIDPageSize || lastID <= q.AfterID {
+				break
+			}
+			q.AfterID = lastID
+		}
+	}
 	return r.router.index.byParent(parentSessionID)
 }
 

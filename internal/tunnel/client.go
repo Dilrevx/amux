@@ -887,6 +887,25 @@ func (c *Client) handleRequest(ctx context.Context, sendFn func(*pb.TunnelMsg) e
 		}
 		sendResp(resp, "")
 
+	case transport.SubtaskIDsByParent:
+		handler, ok := c.taskSrv.(interface {
+			SubtaskIDsByParent(context.Context, transport.SubtaskIDQuery) ([]string, error)
+		})
+		if !ok {
+			sendResp(nil, errTaskUnavailable)
+			return
+		}
+		var query transport.SubtaskIDQuery
+		if err := unmarshalTunnelPayload(req.Payload, &query); err != nil || query.ParentSessionID == "" {
+			sendResp(nil, "invalid subtask ID query")
+			return
+		}
+		ids, err := handler.SubtaskIDsByParent(reqCtx, query)
+		if err != nil {
+			sendResp(nil, err.Error())
+			return
+		}
+		sendResp(ids, "")
 	case pb.TaskMethodList:
 		if c.taskSrv == nil {
 			sendResp(nil, errTaskUnavailable)

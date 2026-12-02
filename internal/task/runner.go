@@ -443,6 +443,14 @@ func (r *Runner) TaskExists(id string) (bool, error) {
 // List returns all known TaskRun records.
 func (r *Runner) List() ([]*TaskRun, error) { return r.opts.Store.List() }
 
+// IDsByParent returns one page of child IDs without loading task inputs or results.
+func (r *Runner) IDsByParent(ctx context.Context, parent, after string, limit int) ([]string, error) {
+	if parent == "" || limit <= 0 {
+		return nil, fmt.Errorf("parent session and positive limit required")
+	}
+	return r.opts.Store.IDsByParent(ctx, parent, after, limit)
+}
+
 // Cancel requests cancellation. For an active task it cancels the execution
 // context (the runner maps this to Interrupt+Kill and a cancelled terminal
 // state). For an already-finished or never-started task it is a no-op / records

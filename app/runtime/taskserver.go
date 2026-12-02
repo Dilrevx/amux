@@ -7,6 +7,7 @@ import (
 
 	"github.com/amuxos/amux/internal/principal"
 	"github.com/amuxos/amux/internal/task"
+	"github.com/amuxos/amux/internal/transport"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -82,6 +83,10 @@ func (s *taskServer) ListSubtasks(_ context.Context, _ *pb.ListSubtasksRequest) 
 		out.TasksJson = append(out.TasksJson, mustJSON(r))
 	}
 	return out, nil
+}
+
+func (s *taskServer) SubtaskIDsByParent(ctx context.Context, query transport.SubtaskIDQuery) ([]string, error) {
+	return s.runner.IDsByParent(ctx, query.ParentSessionID, query.AfterID, transport.SubtaskIDPageSize)
 }
 
 func (s *taskServer) PruneSubtasks(ctx context.Context, req *pb.PruneSubtasksRequest) (*pb.PruneSubtasksResponse, error) {

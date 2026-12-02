@@ -15,6 +15,7 @@ import (
 	"github.com/amuxos/amux/internal/principal"
 	"github.com/amuxos/amux/internal/registry"
 	"github.com/amuxos/amux/internal/task"
+	"github.com/amuxos/amux/internal/transport"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -531,9 +532,12 @@ func TestBridgeSubtaskReaderFindsTerminalTaskAfterReconcilerDropsIndex(t *testin
 				req := payload.(*pb.GetSubtaskRequest)
 				tj, _ := json.Marshal(task.TaskRun{ID: req.Id, ParentSessionID: "parent-session", Status: task.StatusSucceeded})
 				return respJSON(t, &pb.GetSubtaskResponse{TaskJson: tj}), nil
-			case pb.TaskMethodList:
-				tj, _ := json.Marshal(task.TaskRun{ID: "done", ParentSessionID: "parent-session", Status: task.StatusSucceeded})
-				return respJSON(t, &pb.ListSubtasksResponse{TasksJson: [][]byte{tj}}), nil
+			case transport.SubtaskIDsByParent:
+				q := payload.(transport.SubtaskIDQuery)
+				if q.ParentSessionID != "parent-session" || q.AfterID != "" {
+					t.Fatalf("unexpected child lookup: %+v", q)
+				}
+				return &pb.TunnelMsg{Payload: []byte(`["done"]`)}, nil
 			default:
 				return nil, fmt.Errorf("unexpected method %s", method)
 			}
@@ -1823,5 +1827,43 @@ func TestManagedEvaluationProfileOnlyAllowsEphemeralUnscheduledTask(t *testing.T
 	}
 	if err := validateManagedEvaluationTask(task.Spec{Mode: task.ModeEphemeral, ResolvedProfile: profile}, true); err == nil {
 		t.Fatal("scheduled evaluation task accepted")
+	}
+}
+
+func TestProgressLookupPagesAndKeepsKnownIDsOnOlderRuntime(t *testing.T) {
+	idx := newTaskIndex()
+	idx.put("old", taskPlacement{TargetID: "older", ParentSessionID: "p"})
+	h := &fakeRouterHub{targets: targets("current", "older"), routeFn: func(target, method string, payload interface{}) (*pb.TunnelMsg, error) {
+		if method != transport.SubtaskIDsByParent {
+			t.Fatalf("unexpected discovery method %s", method)
+		}
+		if target == "older" {
+			return nil, fmt.Errorf("unknown tunnel method")
+		}
+		query := payload.(transport.SubtaskIDQuery)
+		if query.ParentSessionID != "p" {
+			t.Fatalf("wrong parent %+v", query)
+		}
+		var ids []string
+		switch query.AfterID {
+		case "":
+			for i := 0; i < transport.SubtaskIDPageSize; i++ {
+				ids = append(ids, fmt.Sprintf("id-%04d", i))
+			}
+		case fmt.Sprintf("id-%04d", transport.SubtaskIDPageSize-1):
+			ids = []string{"last"}
+		default:
+			t.Fatalf("unexpected cursor %s", query.AfterID)
+		}
+		raw, _ := json.Marshal(ids)
+		return &pb.TunnelMsg{Payload: raw}, nil
+	}}
+	reader := bridgeSubtaskReader{router: newTaskRouter(h, &fakeScheduler{}, idx, nil)}
+	ids := reader.SubtaskIDsByParent("p")
+	if len(ids) != transport.SubtaskIDPageSize+2 || ids[len(ids)-2] != "last" || ids[len(ids)-1] != "old" {
+		t.Fatalf("unexpected discovered IDs: %v", ids)
+	}
+	if got := reader.SubtaskIDsByParent(""); len(got) != 0 {
+		t.Fatalf("blank parent returned %v", got)
 	}
 }

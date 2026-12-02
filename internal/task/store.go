@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ type Store interface {
 	Save(*TaskRun) error
 	Get(id string) (*TaskRun, error)
 	List() ([]*TaskRun, error)
+	IDsByParent(context.Context, string, string, int) ([]string, error)
 	Delete(id string) error
 }
 
@@ -77,6 +79,22 @@ func (m *MemStore) List() ([]*TaskRun, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RequestedAt.Before(out[j].RequestedAt) })
 	return out, nil
+}
+
+func (m *MemStore) IDsByParent(ctx context.Context, parent, after string, limit int) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var ids []string
+	for _, run := range m.tasks {
+		if run.ParentSessionID == parent && run.ID > after {
+			ids = append(ids, run.ID)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	return ids, ctx.Err()
 }
 
 func (m *MemStore) Delete(id string) error {
@@ -142,6 +160,23 @@ func (s *SQLStore) List() ([]*TaskRun, error) {
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+func (s *SQLStore) IDsByParent(ctx context.Context, parent, after string, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE parent_session_id = ? AND id > ? ORDER BY id LIMIT ?`, parent, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *SQLStore) Delete(id string) error { return s.db.DeleteTask(id) }

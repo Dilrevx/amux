@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/amuxos/amux/internal/transport"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 )
 
@@ -132,5 +133,23 @@ func TestHandleRequestTaskUnavailableWithoutTaskServer(t *testing.T) {
 	sent = runReq(c, pb.TaskMethodStream, &pb.StreamSubtaskRequest{Id: "task-1"})
 	if len(sent) != 1 || sent[0].Kind != "end" || sent[0].Error != errTaskUnavailable {
 		t.Fatalf("stream-without-taskserver frames = %+v", sent)
+	}
+}
+
+type scopedTaskServer struct{ fakeTaskSrv }
+
+func (s *scopedTaskServer) SubtaskIDsByParent(_ context.Context, q transport.SubtaskIDQuery) ([]string, error) {
+	return []string{q.ParentSessionID, q.AfterID}, nil
+}
+func TestTunnelScopedSubtaskIDs(t *testing.T) {
+	c := NewClient("addr", "t1", "t1", nil, nil)
+	c.SetTaskServer(&scopedTaskServer{})
+	frames := runReq(c, transport.SubtaskIDsByParent, transport.SubtaskIDQuery{ParentSessionID: "parent", AfterID: "cursor"})
+	if len(frames) != 1 || frames[0].Error != "" || string(frames[0].Payload) != `["parent","cursor"]` {
+		t.Fatalf("scoped response: %v", frames)
+	}
+	frames = runReq(c, transport.SubtaskIDsByParent, transport.SubtaskIDQuery{})
+	if len(frames) != 1 || frames[0].Error == "" {
+		t.Fatal("empty parent accepted")
 	}
 }

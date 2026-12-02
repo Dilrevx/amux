@@ -130,6 +130,7 @@ ALTER TABLE sessions ADD COLUMN last_sleep_reason TEXT NOT NULL DEFAULT '';
 	{18, sessionTimelineEventsTableSQL},
 	{19, sessionGoalGrantsSQL},
 	{20, `CREATE INDEX IF NOT EXISTS messages_session_id_idx ON messages(session_id, id)`},
+	{21, tasksTableSQL + `CREATE INDEX IF NOT EXISTS tasks_parent_id_idx ON tasks(parent_session_id,id)`},
 }
 
 func (db *DB) migrate() error {
