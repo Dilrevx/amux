@@ -22,8 +22,10 @@ import (
 	"github.com/amuxos/amux/internal/transport"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 )
 
 // heartbeatInterval is how often the runtime reports its dynamic load to the hub.
@@ -440,6 +442,17 @@ func (c *Client) currentLoad() registry.Load {
 	return load
 }
 
+// unaryResponse keeps a reply within the transport limit before it enters the
+// shared stream. The Hub generates a fixed-size request ID for correlation.
+func unaryResponse(requestID string, payload []byte, errMsg string, maxBytes int) *pb.TunnelMsg {
+	reply := &pb.TunnelMsg{Kind: "resp", RequestId: requestID, Payload: payload, Error: errMsg}
+	if proto.Size(reply) > maxBytes {
+		reply.Payload = nil
+		reply.Error = codes.ResourceExhausted.String()
+	}
+	return reply
+}
+
 func (c *Client) handleRequest(ctx context.Context, sendFn func(*pb.TunnelMsg) error, req *pb.TunnelMsg) {
 	reqCtx, reqCancel := context.WithCancel(ctx)
 	c.cancelsMu.Lock()
@@ -457,7 +470,7 @@ func (c *Client) handleRequest(ctx context.Context, sendFn func(*pb.TunnelMsg) e
 		if payload != nil {
 			raw, _ = marshalTunnelPayload(payload)
 		}
-		_ = sendFn(&pb.TunnelMsg{Kind: "resp", RequestId: req.RequestId, Payload: raw, Error: errMsg})
+		_ = sendFn(unaryResponse(req.RequestId, raw, errMsg, transport.GRPCMaxMessageSize))
 	}
 
 	switch req.Method {

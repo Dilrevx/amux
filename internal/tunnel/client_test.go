@@ -11,6 +11,8 @@ import (
 	"github.com/amuxos/amux/internal/session"
 	"github.com/amuxos/amux/internal/store"
 	pb "github.com/amuxos/amux/internal/transport/pbgen"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestClientMessagesUseHubRuntimeTerminology(t *testing.T) {
@@ -428,5 +430,30 @@ func TestHandleRequestTrustedSessionFiles(t *testing.T) {
 		if result == nil || result.Error != "" || !srv.trusted || srv.request.SessionId != "sid" || string(srv.request.Data) != "file" {
 			t.Fatalf("%s: %+v %+v", method, result, srv)
 		}
+	}
+}
+
+func TestUnaryResponseSizeLimit(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000001"
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		errMsg  string
+	}{
+		{"payload", []byte(strings.Repeat("x", 64)), ""},
+		{"error", nil, strings.Repeat("x", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := &pb.TunnelMsg{Kind: "resp", RequestId: id, Payload: tc.payload, Error: tc.errMsg}
+			size := proto.Size(want)
+			if got := unaryResponse(id, tc.payload, tc.errMsg, size); !proto.Equal(got, want) {
+				t.Fatalf("reply at the limit changed: %v", got)
+			}
+			got := unaryResponse(id, tc.payload, tc.errMsg, size-1)
+			wantError := &pb.TunnelMsg{Kind: "resp", RequestId: id, Error: codes.ResourceExhausted.String()}
+			if !proto.Equal(got, wantError) || proto.Size(got) > size-1 {
+				t.Fatalf("expected bounded, correlated error, got %v", got)
+			}
+		})
 	}
 }
