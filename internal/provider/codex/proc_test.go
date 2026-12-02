@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"github.com/amuxos/amux/internal/config"
 	"github.com/amuxos/amux/internal/isolation"
 	"github.com/amuxos/amux/internal/principal"
+	providerjsonrpc "github.com/amuxos/amux/internal/provider/jsonrpc"
 	"github.com/amuxos/amux/internal/session"
 	"github.com/amuxos/amux/internal/sessioninput"
 )
@@ -568,12 +570,18 @@ func TestProcInterruptUsesThreadAndTurnID(t *testing.T) {
 	}
 }
 
-func TestProcInterruptEmitsOutcomeInterrupted(t *testing.T) {
-	t.Parallel()
-	const script = `#!/usr/bin/env python3
-import json, sys
+const interruptOutcomeServer = `#!/usr/bin/env python3
+import json, os, sys
 thread_id = "t1"
 turn_counter = 0
+idle_starts = os.getenv("AMUX_TEST_IDLE_INTERRUPT_STARTS")
+
+def complete(turn_id, status=None):
+    turn = {"id": turn_id}
+    if status:
+        turn["status"] = status
+    print(json.dumps({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":thread_id,"turn":turn}}), flush=True)
+
 for line in sys.stdin:
     msg = json.loads(line)
     mid = msg.get("id")
@@ -585,19 +593,32 @@ for line in sys.stdin:
     elif method == "turn/start":
         turn_counter += 1
         turn_id = "u%d" % turn_counter
-        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"turn":{"id":turn_id}}}), flush=True)
+        if idle_starts:
+            with open(idle_starts, "a") as capture:
+                print(turn_id, file=capture)
         print(json.dumps({"jsonrpc":"2.0","method":"turn/started","params":{"threadId":thread_id,"turn":{"id":turn_id}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"turn":{"id":turn_id}}}), flush=True)
         if turn_counter == 2:
-            # Provider-initiated interrupted status without client Interrupt().
-            print(json.dumps({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":thread_id,"turn":{"id":turn_id,"status":"interrupted"}}}), flush=True)
+            if idle_starts:
+                complete("u1")  # The old terminal arrives during the follow-up.
+                complete(turn_id, "completed")
+            else:
+                complete(turn_id, "interrupted")
     elif method == "turn/interrupt":
         tid = msg["params"]["turnId"]
+        assert msg["params"]["threadId"] == thread_id and tid == "u1"
+        if idle_starts:
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"error":{"code":-32600,"message":"no active turn to interrupt"}}), flush=True)
+            continue
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}), flush=True)
-        print(json.dumps({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":thread_id,"turn":{"id":tid}}}), flush=True)
+        complete(tid)
     else:
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}), flush=True)
 `
-	fake := writeFakeCodex(t, script)
+
+func TestProcInterruptEmitsOutcomeInterrupted(t *testing.T) {
+	t.Parallel()
+	fake := writeFakeCodex(t, interruptOutcomeServer)
 	proc, _, err := startTestProc(t, StartOptions{
 		Cwd:             t.TempDir(),
 		CodexExecutable: fake,
@@ -628,6 +649,96 @@ for line in sys.stdin:
 	}
 	if !waitForOutcome(t, events, agentstream.OutcomeInterrupted, 3*time.Second) {
 		t.Fatal("expected OutcomeInterrupted for turn/completed status=interrupted")
+	}
+}
+
+func TestPreemptAfterProviderReportsNoActiveTurn(t *testing.T) {
+	t.Parallel()
+	capture := filepath.Join(t.TempDir(), "starts")
+	proc, _, err := startTestProc(t, StartOptions{
+		Cwd: t.TempDir(), CodexExecutable: writeFakeCodex(t, interruptOutcomeServer),
+		Env: []string{"AMUX_TEST_IDLE_INTERRUPT_STARTS=" + capture},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Close()
+
+	sess := &session.Session{ID: "interrupt-test", Name: "interrupt-test"}
+	finished := make(chan agentstream.Event, 8)
+	sess.SetEventTap(func(e agentstream.Event) bool {
+		if _, ok := e.Body.(agentstream.TurnFinished); ok {
+			finished <- e
+		}
+		return false
+	})
+	sess.SetProc(proc)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first, err := sess.SubmitInput(ctx, "lark", session.TextUserInput("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := sess.SubmitPreemptInputWait(ctx, "lark", session.TextUserInput("next"), true)
+	if err != nil {
+		t.Fatalf("preempt rejected the next input: %v", err)
+	}
+	for _, want := range []struct {
+		id      string
+		outcome agentstream.Outcome
+	}{{first.TurnID, agentstream.OutcomeInterrupted}, {next.TurnID, agentstream.OutcomeSuccess}} {
+		select {
+		case e := <-finished:
+			if e.Turn.ID != want.id || e.Body.(agentstream.TurnFinished).Terminal.Outcome != want.outcome {
+				t.Fatalf("unexpected terminal for %s: %+v", want.id, e)
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing %s terminal for %s", want.outcome, want.id)
+		}
+	}
+	if starts, err := os.ReadFile(capture); err != nil || string(starts) != "u1\nu2\n" {
+		t.Fatalf("native starts = %q, err = %v", starts, err)
+	}
+}
+
+func TestNoActiveTurnInterruptRequiresExplicitProviderError(t *testing.T) {
+	const message = "no active turn to interrupt"
+	for _, err := range []error{
+		&providerjsonrpc.Error{Code: -32600, Message: "invalid turn id"},
+		&providerjsonrpc.Error{Code: -32603, Message: message},
+		errors.New(message),
+		context.DeadlineExceeded,
+	} {
+		if isNoActiveTurnInterrupt(err) {
+			t.Errorf("accepted ambiguous interrupt error: %v", err)
+		}
+	}
+}
+
+func TestIdleInterruptRechecksTargetAfterRPC(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		active          string
+		thread          string
+		generation      uint64
+		pending         *turnStartAttempt
+		alreadyTerminal bool
+	}{
+		{name: "different native thread", active: "old", thread: "other", generation: 1},
+		{name: "different active turn", active: "new", thread: "thread", generation: 1},
+		{name: "new start generation", active: "old", thread: "thread", generation: 2},
+		{name: "start in flight", active: "old", thread: "thread", generation: 1, pending: &turnStartAttempt{}},
+		{name: "terminal already won", active: "new", thread: "thread", generation: 2, alreadyTerminal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Proc{threadID: tc.thread, turnID: tc.active, turnStartGeneration: tc.generation, pendingTurnStart: tc.pending}
+			if tc.alreadyTerminal {
+				p.markTerminalTurnLocked("old")
+			}
+			if handled := p.reconcileIdleInterrupt("thread", "old", 1); handled != tc.alreadyTerminal || p.turnID != tc.active {
+				t.Fatalf("handled = %v, active turn = %q", handled, p.turnID)
+			}
+		})
 	}
 }
 
