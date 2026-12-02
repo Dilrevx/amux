@@ -188,6 +188,11 @@ timeline assigns turn identity and order and accepts exactly one terminal event
 per turn. Provider message identifiers remain provenance. Observing a result does
 not itself complete a turn. The session owns completion policy and queue advancement.
 
+When a Codex-compatible app-server explicitly reports that there is no active
+turn to interrupt, the adapter can close the confirmed target as interrupted.
+This requires the same native thread and turn across the interrupt and a
+completed start handshake. An ambiguous RPC failure cannot release the queue.
+
 Sessions have an explicit lifecycle: `created`, `running`, `idle`, `sleeping` and
 `archived`. A running session becomes eligible for automatic sleep only when its
 idle timeout (never below 60 seconds) has elapsed with an empty queue, no turn in

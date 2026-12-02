@@ -140,6 +140,10 @@ Provider 与 ACP 实现直接发出 typed payload。Session 拥有的 canonical 
 turn 身份与顺序，并且每个 turn 只接受一个终态事件。Provider message ID 仅保留为
 来源信息。观察到结果本身不结束 turn。Session 拥有完成策略和队列推进权。
 
+当兼容 Codex 的 app-server 明确回复没有活动轮次可中断时，适配器可以将已确认的
+目标轮次按中断收尾。前提是启动握手已经完成，且中断前后对应同一个原生线程和轮次。
+含义不明确的 RPC 失败不能放行队列。
+
 Session 有明确的生命周期：`created`、`running`、`idle`、`sleeping`、`archived`。
 运行中的 Session 只有在空闲超时（不低于 60 秒）到期、队列为空、没有进行中的
 轮次且没有待处理权限提示时，才符合自动睡眠条件；睡眠原因记录为手动、空闲超时

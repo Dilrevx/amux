@@ -584,6 +584,42 @@ func TestCorrelatedMetadataPublishesCompleteStickySnapshot(t *testing.T) {
 	}
 }
 
+type callbackInterruptProc struct {
+	*recordingProc
+	interrupt func() error
+}
+
+func (p *callbackInterruptProc) Interrupt() error { return p.interrupt() }
+
+func TestInterruptForInputPreservesSuccessorAuthorization(t *testing.T) {
+	s := &Session{Replay: replayBufferForTest()}
+	proc := &callbackInterruptProc{recordingProc: &recordingProc{}}
+	proc.interrupt = func() error {
+		if !proc.finishTurn() {
+			return errors.New("missing original turn")
+		}
+		waitForJoinedWrites(t, proc.recordingProc, "first\rsecond\r")
+		return nil
+	}
+	s.SetProc(proc)
+	if _, err := s.SubmitInputAsyncWithAuthorization("lark", TextUserInput("first"), TurnAuthorization{}); err != nil {
+		t.Fatal(err)
+	}
+	waitForJoinedWrites(t, proc.recordingProc, "first\r")
+	next, err := s.SubmitInputAsyncWithAuthorization("lark", TextUserInput("second"), TurnAuthorization{LocalExpertAuthoring: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InterruptForInput(); err != nil {
+		t.Fatal(err)
+	}
+	id, auth, active := s.ActiveTurnAuthorization()
+	if !active || id != next.TurnID || !auth.LocalExpertAuthoring {
+		t.Fatalf("successor lost its grant: active=%v turn=%q auth=%+v", active, id, auth)
+	}
+	proc.finishTurn()
+}
+
 func TestLocalExpertAuthoringGrantBindsOnlyToActiveSubmittedTurn(t *testing.T) {
 	s := &Session{Replay: replayBufferForTest()}
 	proc := &recordingProc{}

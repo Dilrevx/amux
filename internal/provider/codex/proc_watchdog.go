@@ -565,6 +565,10 @@ func (p *Proc) acceptsActiveTurn(threadID, turnID string) bool {
 func (p *Proc) claimTurnCompletion() (bool, bool, bool) {
 	p.threadMu.Lock()
 	defer p.threadMu.Unlock()
+	return p.claimTurnCompletionLocked()
+}
+
+func (p *Proc) claimTurnCompletionLocked() (bool, bool, bool) {
 	if p.turnID == "" {
 		return false, false, false
 	}

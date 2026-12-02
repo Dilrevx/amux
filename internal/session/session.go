@@ -312,11 +312,11 @@ func (s *Session) ActiveTurnAuthorization() (string, TurnAuthorization, bool) {
 // revokeActiveTurnAuthorization removes privileged turn metadata as soon as
 // cancellation is accepted. The provider may emit its terminal frame later,
 // so the active Timeline turn remains while its authority is revoked.
-func (s *Session) revokeActiveTurnAuthorization() {
+func (s *Session) revokeActiveTurnAuthorization(turnID string) {
 	s.turnMu.Lock()
-	s.canonicalAuth = TurnAuthorization{}
-	if s.canonicalTurn != nil {
-		s.canonicalInterruptedTurn = s.canonicalTurn.Ref().ID
+	if s.canonicalTurn != nil && s.canonicalTurn.Ref().ID == turnID {
+		s.canonicalAuth = TurnAuthorization{}
+		s.canonicalInterruptedTurn = turnID
 	}
 	s.turnMu.Unlock()
 }
@@ -515,10 +515,11 @@ func (s *Session) InterruptForInput() error {
 	if proc == nil {
 		return nil
 	}
+	turnID, _, _ := s.ActiveTurnAuthorization()
 	if err := proc.Interrupt(); err != nil {
 		return err
 	}
-	s.revokeActiveTurnAuthorization()
+	s.revokeActiveTurnAuthorization(turnID)
 	return nil
 }
 

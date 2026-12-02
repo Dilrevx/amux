@@ -1450,6 +1450,8 @@ type eventScope struct {
 func (p *Proc) Interrupt() error {
 	p.threadMu.Lock()
 	tid, turn := p.threadID, p.turnID
+	generation := p.turnStartGeneration
+	startConfirmed := p.pendingTurnStart == nil
 	live := turn != ""
 	if live {
 		p.interruptedTurnID = turn
@@ -1489,13 +1491,45 @@ func (p *Proc) Interrupt() error {
 		"turnId":   turn,
 	})
 	if err != nil {
+		if startConfirmed && isNoActiveTurnInterrupt(err) && p.reconcileIdleInterrupt(tid, turn, generation) {
+			return nil
+		}
 		p.threadMu.Lock()
-		if p.interruptedTurnID == turn {
+		if p.threadID == tid && p.turnStartGeneration == generation && p.interruptedTurnID == turn {
 			p.interruptedTurnID = ""
 		}
 		p.threadMu.Unlock()
 	}
 	return err
+}
+
+func isNoActiveTurnInterrupt(err error) bool {
+	var rpcErr *providerjsonrpc.Error
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32600 && rpcErr.Message == "no active turn to interrupt"
+}
+
+// Serialize with native notifications, so a racing terminal keeps its outcome
+// and late output for this turn cannot land in the next turn's sink.
+func (p *Proc) reconcileIdleInterrupt(threadID, turnID string, generation uint64) bool {
+	p.notificationMu.Lock()
+	defer p.notificationMu.Unlock()
+	p.threadMu.Lock()
+	if p.threadID != threadID {
+		p.threadMu.Unlock()
+		return false
+	}
+	if p.isTerminalTurnLocked(turnID) {
+		p.threadMu.Unlock()
+		return true
+	}
+	if p.turnID != turnID || p.pendingTurnStart != nil || p.turnStartGeneration != generation {
+		p.threadMu.Unlock()
+		return false
+	}
+	p.claimTurnCompletionLocked()
+	p.threadMu.Unlock()
+	p.emitTurnInterrupted()
+	return true
 }
 
 // notePossibleZombieDeath consumes a terminal frame (turn/completed or
